@@ -21,6 +21,52 @@ interface Props {
   onCoachReveal: () => void
 }
 
+const MIME_EXTENSIONS: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/bmp': '.bmp',
+  'application/pdf': '.pdf',
+  'text/plain': '.txt',
+  'text/markdown': '.md',
+  'text/csv': '.csv',
+  'application/json': '.json',
+}
+
+function clipboardFiles(data: DataTransfer | null): File[] {
+  if (!data) return []
+  const candidates: File[] = []
+  for (const file of Array.from(data.files || [])) candidates.push(file)
+  for (const item of Array.from(data.items || [])) {
+    if (item.kind !== 'file') continue
+    const file = item.getAsFile()
+    if (file) candidates.push(file)
+  }
+
+  const seen = new Set<string>()
+  const files: File[] = []
+  for (const file of candidates) {
+    const key = `${file.name}\u0000${file.size}\u0000${file.lastModified}\u0000${file.type}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const hasExtension = /\.[a-z0-9]{1,8}$/i.test(file.name)
+    const extension = MIME_EXTENSIONS[file.type.toLowerCase()] || ''
+    if (!hasExtension && extension) {
+      const base = file.name || `pasted-${Date.now()}-${files.length + 1}`
+      files.push(
+        new File([file], `${base}${extension}`, {
+          type: file.type,
+          lastModified: file.lastModified,
+        }),
+      )
+    } else {
+      files.push(file)
+    }
+  }
+  return files
+}
+
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(0)} KB`
@@ -57,6 +103,14 @@ export function Composer({
   }, [value])
 
   const canSend = !loading && !uploading && (value.trim().length > 0 || uploads.length > 0)
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (loading || uploading) return
+    const files = clipboardFiles(event.clipboardData)
+    if (!files.length) return
+    event.preventDefault()
+    onFiles(files)
+  }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -122,7 +176,8 @@ export function Composer({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="输入知识点、题目，或直接问“帮我讲明白……”"
+          onPaste={handlePaste}
+          placeholder="输入知识点、题目，或直接粘贴图片 / 文件……"
           rows={1}
           disabled={loading}
         />

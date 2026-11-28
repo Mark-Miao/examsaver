@@ -385,16 +385,23 @@ export default function App() {
     }
     setUploading(true)
     setError(null)
-    try {
-      for (const file of incoming.slice(0, remaining)) {
-        const uploaded = await uploadFile(file)
-        setUploads((previous) => [...previous, uploaded])
-      }
-    } catch (uploadError) {
-      setError(uploadError instanceof Error ? uploadError.message : '上传失败')
-    } finally {
-      setUploading(false)
+    const failures: string[] = []
+    if (incoming.length > remaining) {
+      failures.push(`一次最多上传 5 个附件，已忽略多出的 ${incoming.length - remaining} 个。`)
     }
+    for (const file of incoming.slice(0, remaining)) {
+      try {
+        const uploaded = await uploadFile(file)
+        setUploads((previous) =>
+          previous.some((item) => item.id === uploaded.id) ? previous : [...previous, uploaded],
+        )
+      } catch (uploadError) {
+        const reason = uploadError instanceof Error ? uploadError.message : '上传失败'
+        failures.push(`${file.name || '文件'}：${reason}`)
+      }
+    }
+    if (failures.length) setError(failures.join('；'))
+    setUploading(false)
   }
 
   const handleRemoveUpload = (id: string) => {
