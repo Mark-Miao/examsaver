@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "Examsaver"
-APP_VERSION = "1.0.0"
+APP_VERSION = "2.0.0"
 
 FROZEN = bool(getattr(sys, "frozen", False))
 ROOT = (
@@ -43,6 +43,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "llm_base_url": "https://api.deepseek.com/v1",
     "llm_model": "deepseek-chat",
     "llm_api_key": "",
+    "vision_base_url": "",
+    "vision_model": "",
+    "vision_api_key": "",
     "images_enabled": True,
     "image_count": 4,
     "wikimedia_enabled": True,
@@ -60,6 +63,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 SECRET_SETTING_KEYS = {
     "llm_api_key",
+    "vision_api_key",
     "pexels_api_key",
     "unsplash_access_key",
     "pixabay_api_key",

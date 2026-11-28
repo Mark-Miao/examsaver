@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  CalendarClock,
   ClipboardCheck,
   Download,
   Menu,
@@ -13,9 +14,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createConversation,
   deleteConversation,
+  editLastTurn,
   getCoachState,
   getConversation,
   getDueReviews,
+  getMistakes,
   getSettings,
   listConversations,
   renameConversation,
@@ -26,6 +29,8 @@ import { ChatView } from './components/ChatView'
 import { Composer } from './components/Composer'
 import { ExportModal } from './components/ExportModal'
 import { LogoMark } from './components/LogoMark'
+import { MistakeModal } from './components/MistakeModal'
+import { OnboardingModal } from './components/OnboardingModal'
 import { QuizModal } from './components/QuizModal'
 import { ReviewModal } from './components/ReviewModal'
 import { SettingsModal } from './components/SettingsModal'
@@ -72,7 +77,11 @@ export default function App() {
   const [quizOpen, setQuizOpen] = useState(false)
   const [quizTopic, setQuizTopic] = useState<string | undefined>(undefined)
   const [reviewOpen, setReviewOpen] = useState(false)
+  const [mistakeOpen, setMistakeOpen] = useState(false)
+  const [mistakeCount, setMistakeCount] = useState(0)
+  const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [dueReviews, setDueReviews] = useState<ReviewItem[]>([])
+  const [reminderHidden, setReminderHidden] = useState(false)
   const [uploads, setUploads] = useState<Upload[]>([])
   const [uploading, setUploading] = useState(false)
   const [coachState, setCoachState] = useState<CoachState | null>(null)
@@ -85,6 +94,7 @@ export default function App() {
 
   const activeIdRef = useRef<string | null>(null)
   const assistantIdRef = useRef<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -113,16 +123,30 @@ export default function App() {
     let cancelled = false
     ;(async () => {
       try {
-        const [loadedSettings, list, reviews] = await Promise.all([
+        const [loadedSettings, list, reviews, mistakes] = await Promise.all([
           getSettings(),
           listConversations(),
           getDueReviews().catch(() => ({ items: [], count: 0 })),
+          getMistakes().catch(() => ({ items: [], topics: [], count: 0 })),
         ])
         if (cancelled) return
         setSettings(loadedSettings)
         setImagesEnabled(loadedSettings.images_enabled)
         setConversations(list)
         setDueReviews(reviews.items)
+        setMistakeCount(mistakes.count)
+        try {
+          if (
+            !loadedSettings.has_llm_key &&
+            !loadedSettings.llm_local &&
+            !loadedSettings.mock_llm &&
+            !localStorage.getItem('examsaver-onboarded')
+          ) {
+            setOnboardingOpen(true)
+          }
+        } catch {
+          // Private browsing can block storage; skip onboarding instead of failing boot.
+        }
         if (list.length > 0) {
           selectActive(list[0].id)
           try {
@@ -154,6 +178,83 @@ export default function App() {
     }
   }, [])
 
+  const refreshMistakes = useCallback(async () => {
+    try {
+      const data = await getMistakes()
+      setMistakeCount(data.count)
+    } catch {
+      // The notebook is optional; never block chat on it.
+    }
+  }, [])
+
+  const handleQuizGraded = useCallback(() => {
+    void refreshReviews()
+    void refreshMistakes()
+  }, [refreshReviews, refreshMistakes])
+
+  useEffect(() => {
+    if (!dueReviews.length || !('Notification' in window)) return
+    if (Notification.permission !== 'granted') return
+    const today = new Date().toISOString().slice(0, 10)
+    try {
+      if (localStorage.getItem('examsaver-review-notified') === today) return
+      new Notification('Examsaver 复习提醒', {
+        body: `今天有 ${dueReviews.length} 个知识点待复习。`,
+        icon: '/logo.svg',
+      })
+      localStorage.setItem('examsaver-review-notified', today)
+    } catch {
+      // Notifications can be blocked by the browser.
+    }
+  }, [dueReviews.length])
+
+  const enableReviewNotifications = async () => {
+    if (!('Notification' in window)) {
+      setError('当前浏览器不支持系统通知。')
+      return
+    }
+    try {
+      const permission = await Notification.requestPermission()
+      if (permission === 'granted') {
+        new Notification('Examsaver 复习提醒已开启', {
+          body: '有到期知识点时，我会在打开应用时提醒你。',
+          icon: '/logo.svg',
+        })
+      } else {
+        setError('浏览器未允许通知。')
+      }
+    } catch {
+      setError('无法开启浏览器通知。')
+    }
+  }
+
+  const handleQuizExplanationStart = useCallback((messageId: string) => {
+    setMessages((previous) =>
+      previous.some((message) => message.id === messageId)
+        ? previous
+        : [
+            ...previous,
+            {
+              id: messageId,
+              role: 'assistant',
+              content: '',
+              status: 'streaming',
+              assets: [],
+            },
+          ],
+    )
+  }, [])
+
+  const handleQuizExplanationDelta = useCallback((messageId: string, text: string) => {
+    setMessages((previous) =>
+      previous.map((message) =>
+        message.id === messageId
+          ? { ...message, content: message.content + text }
+          : message,
+      ),
+    )
+  }, [])
+
   const handleQuizExplanation = useCallback(
     (message: Message) => {
       setMessages((previous) =>
@@ -165,6 +266,54 @@ export default function App() {
     },
     [refreshConversations],
   )
+
+  const handleStreamEvent = useCallback((event: string, data: any) => {
+    if (event === 'stage') {
+      setStage(String(data?.label || '正在处理'))
+    } else if (event === 'assets') {
+      const assets = (data?.assets || []) as Asset[]
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === assistantIdRef.current ? { ...message, assets } : message,
+        ),
+      )
+    } else if (event === 'message_start') {
+      const oldId = assistantIdRef.current
+      const newId = String(data?.message_id || oldId)
+      assistantIdRef.current = newId
+      const assets = (data?.assets || []) as Asset[]
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === oldId
+            ? { ...message, id: newId, assets: assets.length ? assets : message.assets }
+            : message,
+        ),
+      )
+    } else if (event === 'quiz') {
+      const quiz = data?.quiz as Quiz | undefined
+      const messageId = String(data?.message_id || assistantIdRef.current || '')
+      if (quiz && messageId) {
+        setMessages((previous) =>
+          previous.map((message) =>
+            message.id === messageId ? { ...message, quiz } : message,
+          ),
+        )
+      }
+    } else if (event === 'delta') {
+      const chunk = String(data?.text || '')
+      if (!chunk) return
+      setMessages((previous) =>
+        previous.map((message) =>
+          message.id === assistantIdRef.current
+            ? { ...message, content: message.content + chunk }
+            : message,
+        ),
+      )
+    } else if (event === 'error') {
+      setError(String(data?.message || '生成失败'))
+      setStage('生成失败')
+    }
+  }, [])
 
   const refreshCoachState = useCallback(async (conversationId: string | null) => {
     if (!conversationId) {
@@ -292,65 +441,26 @@ export default function App() {
       ])
 
       const sendMode = overrideMode ?? mode
-      await streamChat(
-        {
-          conversation_id: conversationId,
-          message: text,
-          mode: sendMode,
-          images_enabled: imagesEnabled,
-          image_count: settings.image_count,
-          upload_ids: sendUploads.map((upload) => upload.id),
-        },
-        {
-          onEvent: (event, data) => {
-            if (event === 'stage') {
-              setStage(String(data?.label || '正在处理'))
-            } else if (event === 'assets') {
-              const assets = (data?.assets || []) as Asset[]
-              setMessages((previous) =>
-                previous.map((message) =>
-                  message.id === assistantIdRef.current ? { ...message, assets } : message,
-                ),
-              )
-            } else if (event === 'message_start') {
-              const oldId = assistantIdRef.current
-              const newId = String(data?.message_id || oldId)
-              assistantIdRef.current = newId
-              const assets = (data?.assets || []) as Asset[]
-              setMessages((previous) =>
-                previous.map((message) =>
-                  message.id === oldId
-                    ? { ...message, id: newId, assets: assets.length ? assets : message.assets }
-                    : message,
-                ),
-              )
-            } else if (event === 'quiz') {
-              const quiz = data?.quiz as Quiz | undefined
-              const messageId = String(data?.message_id || assistantIdRef.current || '')
-              if (quiz && messageId) {
-                setMessages((previous) =>
-                  previous.map((message) =>
-                    message.id === messageId ? { ...message, quiz } : message,
-                  ),
-                )
-              }
-            } else if (event === 'delta') {
-              const chunk = String(data?.text || '')
-              if (!chunk) return
-              setMessages((previous) =>
-                previous.map((message) =>
-                  message.id === assistantIdRef.current
-                    ? { ...message, content: message.content + chunk }
-                    : message,
-                ),
-              )
-            } else if (event === 'error') {
-              setError(String(data?.message || '生成失败'))
-              setStage('生成失败')
-            }
+      const controller = new AbortController()
+      abortRef.current = controller
+      try {
+        await streamChat(
+          {
+            conversation_id: conversationId,
+            message: text,
+            mode: sendMode,
+            images_enabled: imagesEnabled,
+            image_count: settings.image_count,
+            upload_ids: sendUploads.map((upload) => upload.id),
           },
-        },
-      )
+          { onEvent: handleStreamEvent },
+          controller.signal,
+        )
+      } catch (sendError) {
+        if ((sendError as Error)?.name !== 'AbortError') throw sendError
+      } finally {
+        abortRef.current = null
+      }
 
       setLoading(false)
       setStage('')
@@ -372,6 +482,90 @@ export default function App() {
       } else if (tempAssistantId) {
         setMessages((previous) => previous.filter((message) => message.id !== tempAssistantId))
       }
+    }
+  }
+
+  const handleStop = useCallback(() => {
+    abortRef.current?.abort()
+  }, [])
+
+  const handleRegenerate = async () => {
+    if (!activeIdRef.current || loading || !settings) return
+    const lastUserIndex = messages.map((message) => message.role).lastIndexOf('user')
+    if (lastUserIndex < 0) return
+    const conversationId = activeIdRef.current
+    const lastUser = messages[lastUserIndex]
+    const tempAssistantId = `temp-assistant-${Date.now()}`
+    assistantIdRef.current = tempAssistantId
+    setMessages((previous) => [
+      ...previous.slice(0, lastUserIndex + 1),
+      {
+        id: tempAssistantId,
+        role: 'assistant',
+        content: '',
+        status: 'streaming',
+        assets: [],
+      },
+    ])
+    setError(null)
+    setStage('正在重新生成')
+    setLoading(true)
+    const controller = new AbortController()
+    abortRef.current = controller
+    try {
+      await streamChat(
+        {
+          conversation_id: conversationId,
+          message: lastUser.content,
+          mode,
+          regenerate: true,
+          images_enabled: imagesEnabled,
+          image_count: settings.image_count,
+          upload_ids: [],
+        },
+        { onEvent: handleStreamEvent },
+        controller.signal,
+      )
+    } catch (sendError) {
+      if ((sendError as Error)?.name !== 'AbortError') {
+        setError(sendError instanceof Error ? sendError.message : '重新生成失败')
+      }
+    } finally {
+      abortRef.current = null
+      setLoading(false)
+      setStage('')
+    }
+    try {
+      await refreshConversations()
+      const detail = await getConversation(conversationId)
+      if (activeIdRef.current === conversationId) {
+        setMessages(mergeQuizzes(detail.messages, detail.quizzes))
+      }
+    } catch {
+      // Keep the optimistic answer if the conversation cannot be reloaded.
+    }
+  }
+
+  const handleEditLast = async () => {
+    const conversationId = activeIdRef.current
+    if (!conversationId || loading) return
+    if (!window.confirm('编辑上一条消息？当前回答会被删除。')) return
+    try {
+      const result = await editLastTurn(conversationId)
+      setMessages((previous) =>
+        previous.filter((message) => !result.deleted_message_ids.includes(message.id)),
+      )
+      setInput(result.message.content)
+      setUploads(result.message.uploads || [])
+      setError(null)
+      setStage('')
+      await refreshConversations()
+      window.setTimeout(
+        () => document.getElementById('composer-textarea')?.focus(),
+        0,
+      )
+    } catch (editError) {
+      setError(editError instanceof Error ? editError.message : '编辑失败')
     }
   }
 
@@ -505,6 +699,8 @@ export default function App() {
         onRename={handleRename}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenReviews={() => setReviewOpen(true)}
+        onOpenMistakes={() => setMistakeOpen(true)}
+        mistakesCount={mistakeCount}
       />
 
       {sidebarOpen && <div className="mobile-overlay" onClick={() => setSidebarOpen(false)} />}
@@ -588,6 +784,29 @@ export default function App() {
           </div>
         )}
 
+        {dueReviews.length > 0 && !reminderHidden && (
+          <div className="review-reminder">
+            <CalendarClock size={16} />
+            <span>今天有 {dueReviews.length} 个知识点待复习。</span>
+            <button type="button" className="text-button" onClick={() => setReviewOpen(true)}>
+              开始复习
+            </button>
+            {'Notification' in window && Notification.permission !== 'granted' && (
+              <button type="button" className="text-button" onClick={() => void enableReviewNotifications()}>
+                开启通知
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-button tiny"
+              onClick={() => setReminderHidden(true)}
+              aria-label="关闭复习提醒"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         <ChatView
           messages={messages}
           loading={loading}
@@ -595,14 +814,19 @@ export default function App() {
           settings={settings}
           onOpenSettings={() => setSettingsOpen(true)}
           onSuggestion={handleSuggestion}
-          onQuizGraded={refreshReviews}
+          onQuizGraded={handleQuizGraded}
+          onQuizExplanationStart={handleQuizExplanationStart}
+          onQuizExplanationDelta={handleQuizExplanationDelta}
           onQuizExplanation={handleQuizExplanation}
+          onRegenerate={() => void handleRegenerate()}
+          onEditLast={() => void handleEditLast()}
         />
 
         <Composer
           value={input}
           onChange={setInput}
           onSend={() => handleSend()}
+          onStop={handleStop}
           loading={loading}
           mode={mode}
           onModeChange={setMode}
@@ -618,6 +842,12 @@ export default function App() {
           onCoachReveal={handleCoachReveal}
         />
       </main>
+
+      <OnboardingModal
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        onSaved={handleSettingsSaved}
+      />
 
       <SettingsModal
         open={settingsOpen}
@@ -653,6 +883,19 @@ export default function App() {
         items={dueReviews}
         onClose={() => setReviewOpen(false)}
         onStart={handleStartReview}
+      />
+
+      <MistakeModal
+        open={mistakeOpen}
+        onClose={() => setMistakeOpen(false)}
+        onStart={(topic) => {
+          setMistakeOpen(false)
+          void handleStartReview(topic)
+        }}
+        onOpenConversation={(id) => {
+          setMistakeOpen(false)
+          void handleSelect(id)
+        }}
       />
     </div>
   )

@@ -1,5 +1,7 @@
 import {
   CheckCircle2,
+  Database,
+  Eye,
   Globe,
   Image,
   Info,
@@ -10,7 +12,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { saveSettings, testSettings } from '../api'
+import { restoreBackup, saveSettings, testSettings } from '../api'
 import type { Settings } from '../types'
 
 interface Props {
@@ -24,6 +26,9 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
   const [baseUrl, setBaseUrl] = useState('')
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [visionBaseUrl, setVisionBaseUrl] = useState('')
+  const [visionModel, setVisionModel] = useState('')
+  const [visionApiKey, setVisionApiKey] = useState('')
   const [imagesEnabled, setImagesEnabled] = useState(true)
   const [imageCount, setImageCount] = useState(4)
   const [contextChars, setContextChars] = useState(48000)
@@ -38,6 +43,7 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
   const [mock, setMock] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [restoring, setRestoring] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
   useEffect(() => {
@@ -45,6 +51,9 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
     setBaseUrl(settings.llm_base_url)
     setModel(settings.llm_model)
     setApiKey('')
+    setVisionBaseUrl(settings.vision_base_url || '')
+    setVisionModel(settings.vision_model || '')
+    setVisionApiKey('')
     setImagesEnabled(settings.images_enabled)
     setImageCount(settings.image_count)
     setContextChars(settings.context_chars || 48000)
@@ -70,6 +79,8 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
       const patch: Record<string, unknown> = {
         llm_base_url: baseUrl.trim(),
         llm_model: model.trim(),
+        vision_base_url: visionBaseUrl.trim(),
+        vision_model: visionModel.trim(),
         images_enabled: imagesEnabled,
         image_count: imageCount,
         context_chars: contextChars,
@@ -81,6 +92,7 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
         mock_llm: mock,
       }
       if (apiKey.trim()) patch.llm_api_key = apiKey.trim()
+      if (visionApiKey.trim()) patch.vision_api_key = visionApiKey.trim()
       if (pexelsKey.trim()) patch.pexels_api_key = pexelsKey.trim()
       if (unsplashKey.trim()) patch.unsplash_access_key = unsplashKey.trim()
       if (pixabayKey.trim()) patch.pixabay_api_key = pixabayKey.trim()
@@ -92,6 +104,27 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : '保存失败' })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleRestore = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (!window.confirm('恢复备份会覆盖当前本地会话、上传文件和图片缓存。确定继续吗？')) return
+    setRestoring(true)
+    setNotice(null)
+    try {
+      await restoreBackup(file)
+      setNotice({ kind: 'ok', text: '备份已恢复，正在重新加载…' })
+      window.setTimeout(() => window.location.reload(), 700)
+    } catch (restoreError) {
+      setNotice({
+        kind: 'error',
+        text: restoreError instanceof Error ? restoreError.message : '恢复备份失败',
+      })
+    } finally {
+      setRestoring(false)
     }
   }
 
@@ -197,6 +230,49 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
             )}
             {/localhost|127\.0\.0\.1|::1/.test(baseUrl) && (
               <p className="field-note">本地模型（localhost）可以留空 API Key。</p>
+            )}
+          </section>
+
+          <section className="settings-section">
+            <div className="section-heading">
+              <Eye size={16} />
+              <h3>视觉模型（可选）</h3>
+            </div>
+            <p className="section-help">
+              配置后，粘贴或上传的题目截图会先交给视觉模型读取，文字模型会拿到图片中的题目、公式和图表信息。留空模型名则不启用。
+            </p>
+            <div className="field-grid">
+              <label className="field">
+                <span>Base URL（留空复用主模型）</span>
+                <input
+                  value={visionBaseUrl}
+                  onChange={(event) => setVisionBaseUrl(event.target.value)}
+                  placeholder={baseUrl || 'https://api.openai.com/v1'}
+                  autoComplete="off"
+                />
+              </label>
+              <label className="field">
+                <span>视觉模型名称</span>
+                <input
+                  value={visionModel}
+                  onChange={(event) => setVisionModel(event.target.value)}
+                  placeholder="gpt-4o-mini / qwen-vl-max"
+                  autoComplete="off"
+                />
+              </label>
+            </div>
+            <label className="field">
+              <span>视觉模型 API Key（留空复用主 Key）</span>
+              <input
+                type="password"
+                value={visionApiKey}
+                onChange={(event) => setVisionApiKey(event.target.value)}
+                placeholder={settings.has_vision_api_key ? '已保存，留空不修改' : '留空复用主 Key'}
+                autoComplete="off"
+              />
+            </label>
+            {settings.has_vision_api_key && !visionApiKey && (
+              <p className="field-note">已保存一个视觉模型 Key。留空不会覆盖它。</p>
             )}
           </section>
 
@@ -340,6 +416,32 @@ export function SettingsModal({ open, settings, onClose, onSaved }: Props) {
               <li>回答会遵守安全策略；危险化学合成、暴力、色情、自伤等内容会被拒绝或转向安全支持。</li>
               <li>本项目以 AGPL-3.0 发布，不提供任何准确性担保。</li>
             </ul>
+          </section>
+
+          <section className="settings-section">
+            <div className="section-heading">
+              <Database size={16} />
+              <h3>数据备份</h3>
+            </div>
+            <p className="section-help">
+              备份会话、消息、自测、上传文件和图片缓存。API Key 不进入备份；恢复时会保留当前钥匙串或加密文件中的密钥。
+            </p>
+            <div className="inline-actions wrap">
+              <a className="secondary-button" href="/api/backup" download>
+                下载备份
+              </a>
+              <label className={`secondary-button ${restoring ? 'is-disabled' : ''}`}>
+                {restoring ? '恢复中…' : '恢复备份'}
+                <input
+                  type="file"
+                  accept=".zip,application/zip"
+                  hidden
+                  disabled={restoring}
+                  onChange={(event) => void handleRestore(event)}
+                />
+              </label>
+            </div>
+            <p className="field-note">恢复会立即覆盖当前本地数据，API Key 不会被覆盖。建议先下载当前备份。</p>
           </section>
 
           {notice && (

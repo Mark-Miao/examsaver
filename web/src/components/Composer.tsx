@@ -1,4 +1,4 @@
-import { BookOpen, Eye, FileText, Image, Lightbulb, Loader2, MessageCircle, Paperclip, Send, X } from 'lucide-react'
+import { BookOpen, Eye, FileText, Image, Lightbulb, Loader2, MessageCircle, Paperclip, Send, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Upload } from '../types'
 
@@ -6,6 +6,7 @@ interface Props {
   value: string
   onChange: (value: string) => void
   onSend: () => void
+  onStop: () => void
   loading: boolean
   mode: 'chat' | 'study' | 'coach'
   onModeChange: (mode: 'chat' | 'study' | 'coach') => void
@@ -77,6 +78,7 @@ export function Composer({
   value,
   onChange,
   onSend,
+  onStop,
   loading,
   mode,
   onModeChange,
@@ -252,15 +254,27 @@ export function Composer({
           </div>
           <div className="composer-right">
             <span className="composer-hint">Enter 发送 · Shift+Enter 换行</span>
-            <button
-              type="button"
-              className="send-button"
-              onClick={onSend}
-              disabled={!canSend}
-              aria-label="发送"
-            >
-              {loading ? <Loader2 size={18} className="spin" /> : <Send size={18} />}
-            </button>
+            {loading ? (
+              <button
+                type="button"
+                className="send-button stop-button"
+                onClick={onStop}
+                aria-label="停止生成"
+                title="停止生成"
+              >
+                <Square size={14} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="send-button"
+                onClick={onSend}
+                disabled={!canSend}
+                aria-label="发送"
+              >
+                <Send size={18} />
+              </button>
+            )}
           </div>
         </div>
       </div>

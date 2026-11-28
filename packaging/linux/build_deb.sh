@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-2.0.0}"
 ARCH="${ARCH:-amd64}"
 BUILD="$ROOT/build/deb"
 RELEASE="$ROOT/release"

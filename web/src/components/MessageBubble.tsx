@@ -15,6 +15,8 @@ interface Props {
   stage?: string
   onImageOpen: (asset: Asset) => void
   onQuizGraded: () => void
+  onQuizExplanationStart: (messageId: string) => void
+  onQuizExplanationDelta: (messageId: string, text: string) => void
   onQuizExplanation: (message: Message) => void
 }
 
@@ -93,6 +95,8 @@ export function MessageBubble({
   stage,
   onImageOpen,
   onQuizGraded,
+  onQuizExplanationStart,
+  onQuizExplanationDelta,
   onQuizExplanation,
 }: Props) {
   if (message.role === 'user') {
@@ -169,6 +173,8 @@ export function MessageBubble({
               <QuizPaper
                 quiz={message.quiz}
                 onGraded={onQuizGraded}
+                onExplanationStart={onQuizExplanationStart}
+                onExplanationDelta={onQuizExplanationDelta}
                 onExplanation={onQuizExplanation}
               />
             )}

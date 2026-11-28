@@ -4,9 +4,12 @@ import type {
   Conversation,
   ConversationDetail,
   CoachState,
+  EditLastTurnResult,
+  MistakesResponse,
   Quiz,
   QuizGradeResult,
   ReviewItem,
+  SearchConversation,
   Settings,
   StreamCallbacks,
   SymbolicCheck,
@@ -243,4 +246,60 @@ export async function renderDiagram(payload: {
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
   })
+}
+
+export async function searchConversations(query: string): Promise<SearchConversation[]> {
+  const q = query.trim()
+  if (!q) return []
+  const data = await request<{ conversations: SearchConversation[] }>(
+    `/api/conversations/search?q=${encodeURIComponent(q)}`,
+  )
+  return data.conversations
+}
+
+export async function getMistakes(): Promise<MistakesResponse> {
+  return request<MistakesResponse>('/api/mistakes')
+}
+
+export async function editLastTurn(conversationId: string): Promise<EditLastTurnResult> {
+  return request<EditLastTurnResult>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/edit-last`,
+    { method: 'POST', headers: JSON_HEADERS, body: '{}' },
+  )
+}
+
+export async function streamQuizExplanation(
+  quizId: string,
+  callbacks: StreamCallbacks,
+): Promise<void> {
+  const response = await fetch(`/api/quiz/${encodeURIComponent(quizId)}/explain/stream`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: '{}',
+  })
+  if (!response.ok || !response.body) throw new Error(await parseError(response))
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+    let boundary = buffer.indexOf('\n\n')
+    while (boundary >= 0) {
+      const block = buffer.slice(0, boundary)
+      buffer = buffer.slice(boundary + 2)
+      if (block.trim()) dispatchSseBlock(block, callbacks)
+      boundary = buffer.indexOf('\n\n')
+    }
+  }
+  if (buffer.trim()) dispatchSseBlock(buffer, callbacks)
+}
+
+export async function restoreBackup(file: File): Promise<{ ok: boolean; restart_required: boolean }> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await fetch('/api/backup/restore', { method: 'POST', body: form })
+  if (!response.ok) throw new Error(await parseError(response))
+  return (await response.json()) as { ok: boolean; restart_required: boolean }
 }

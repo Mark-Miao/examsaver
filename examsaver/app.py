@@ -21,9 +21,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from . import db
 from . import secrets as secret_store
+from .backup import BackupError, create_backup, restore_backup
 from .config import (
     APP_NAME,
     APP_VERSION,
@@ -57,6 +59,7 @@ from .prompts import (
     QUIZ_EXPLAIN_PROMPT,
     QUIZ_PROMPT,
     STUDY_MODE,
+    SUMMARY_PROMPT,
     build_history,
     build_image_context,
     build_quiz_followup_context,
@@ -129,6 +132,9 @@ class SettingsUpdate(BaseModel):
     llm_base_url: str | None = None
     llm_model: str | None = None
     llm_api_key: str | None = None
+    vision_base_url: str | None = None
+    vision_model: str | None = None
+    vision_api_key: str | None = None
     images_enabled: bool | None = None
     image_count: int | None = None
     context_chars: int | None = None
@@ -162,6 +168,7 @@ class ChatRequest(BaseModel):
     conversation_id: str
     message: str = Field(default="", max_length=20000)
     mode: Literal["chat", "study", "coach"] = "chat"
+    regenerate: bool = False
     images_enabled: bool | None = None
     image_count: int | None = None
     upload_ids: list[str] = Field(default_factory=list, max_length=8)
@@ -347,6 +354,140 @@ async def image_stage(
     service = ImageService(settings, count=image_count)
     assets = await service.search(plan["queries"], plan["entities"], user_text)
     return assets, plan
+
+
+def build_vision_llm(settings: dict[str, Any]) -> LLMClient | None:
+    if settings.get("mock_llm") or os.environ.get("EXAMSAVER_MOCK_LLM", "").lower() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        return None
+    model = str(settings.get("vision_model") or "").strip()
+    if not model:
+        return None
+    base_url = str(settings.get("vision_base_url") or settings.get("llm_base_url") or "").strip()
+    api_key = str(settings.get("vision_api_key") or settings.get("llm_api_key") or "").strip()
+    if not api_key and not is_local_base_url(base_url):
+        return None
+    return LLMClient(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        timeout=int(settings.get("request_timeout") or 60),
+    )
+
+
+def _vision_image_bytes(upload: dict[str, Any]) -> tuple[str, bytes]:
+    path = upload_path(upload)
+    data = path.read_bytes()
+    mime = upload.get("mime") or "image/png"
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if max(image.size) > 1600 or len(data) > 4_000_000:
+                image = image.convert("RGB")
+                image.thumbnail((1600, 1600))
+                buffer = io.BytesIO()
+                image.save(buffer, format="JPEG", quality=85)
+                data = buffer.getvalue()
+                mime = "image/jpeg"
+    except Exception:
+        pass
+    return mime, data
+
+
+async def describe_image(upload: dict[str, Any], settings: dict[str, Any]) -> str:
+    llm = build_vision_llm(settings)
+    if llm is None:
+        return ""
+    mime, data = _vision_image_bytes(upload)
+    prompt = (
+        "请读取这张学习资料图片，完整转写其中的题目、文字、公式、表格或图表信息，"
+        "并用一两句话说明它和当前问题的关系。只输出可用于教学上下文的内容，不要寒暄。"
+    )
+    return (await llm.complete_vision(prompt, [(mime, data)], max_tokens=900)).strip()
+
+
+async def update_conversation_summary(
+    conversation_id: str,
+    messages: list[dict[str, Any]],
+    settings: dict[str, Any],
+) -> None:
+    if len(messages) < 18:
+        return
+    existing = db.get_conversation_summary(conversation_id)
+    if existing and existing.get("updated_at"):
+        try:
+            updated = datetime.fromisoformat(str(existing["updated_at"]))
+            if (datetime.now(timezone.utc) - updated).total_seconds() < 600:
+                return
+        except ValueError:
+            pass
+    old = messages[:-10]
+    if not old:
+        return
+    if existing and existing.get("summarized_message_id") == old[-1].get("id"):
+        return
+    transcript = []
+    for message in old[-30:]:
+        role = "学生" if message.get("role") == "user" else "助手"
+        content = (message.get("content") or "").strip()
+        if content:
+            transcript.append(f"{role}：{content[:1000]}")
+    if not transcript:
+        return
+    prompt = "已有摘要：\n" + (existing.get("summary") if existing else "无") + "\n\n补充对话：\n" + "\n".join(transcript)
+    try:
+        llm = build_llm(settings)
+        summary = await llm.complete(
+            [
+                {"role": "system", "content": SUMMARY_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.2,
+            max_tokens=900,
+        )
+        summary = (summary or "").strip()
+        if summary:
+            db.upsert_conversation_summary(conversation_id, summary, old[-1].get("id"))
+    except Exception as exc:
+        logger.info("conversation summary unavailable: %s", exc)
+
+
+async def build_memory_context(
+    conversation_id: str,
+    messages: list[dict[str, Any]],
+    user_text: str,
+    settings: dict[str, Any],
+) -> str:
+    try:
+        await update_conversation_summary(conversation_id, messages, settings)
+    except Exception as exc:
+        logger.info("summary update skipped: %s", exc)
+    parts: list[str] = []
+    summary = db.get_conversation_summary(conversation_id)
+    if summary and summary.get("summary"):
+        parts.append("长期记忆摘要：\n" + str(summary["summary"]).strip())
+    recent_ids = {message["id"] for message in messages[-10:]}
+    try:
+        matches = db.search_messages(
+            conversation_id,
+            user_text,
+            limit=4,
+            exclude_ids=recent_ids,
+        )
+    except Exception:
+        matches = []
+    if matches:
+        fragments = []
+        for message in reversed(matches):
+            role = "学生" if message.get("role") == "user" else "助手"
+            content = (message.get("content") or "").strip()
+            if content:
+                fragments.append(f"{role}（较早）：{content[:900]}")
+        if fragments:
+            parts.append("与当前问题可能相关的较早对话：\n" + "\n\n".join(fragments))
+    return "\n\n".join(parts)
 
 
 class QuizError(RuntimeError):
@@ -635,6 +776,105 @@ def mock_quiz_explanation(quiz: dict[str, Any], attempt: dict[str, Any]) -> str:
         parts.append("**同类题提醒：** 先确认条件，再选方法；不要把熟悉的公式直接套到不满足条件的情形。")
     parts.append("\n先别急着做下一套。你能用自己的话复述其中一道错题的关键条件吗？")
     return "\n\n".join(parts)
+
+
+def quiz_explanation_prompt(quiz: dict[str, Any], attempt: dict[str, Any]) -> list[dict[str, str]]:
+    wrong = [
+        result for result in attempt.get("results", []) if not result.get("correct")
+    ]
+    payload = {
+        "topic": quiz["topic"],
+        "score": attempt.get("score"),
+        "wrong_questions": [
+            {
+                "type": result["type"],
+                "stem": result["stem"],
+                "options": result.get("options", []),
+                "student_answer": format_quiz_answer(
+                    result, result.get("student_answer")
+                ),
+                "correct_answer": result.get("correct_answer"),
+                "feedback": result.get("feedback"),
+                "explanation": result.get("explanation"),
+            }
+            for result in wrong
+        ],
+    }
+    return [
+        {"role": "system", "content": QUIZ_EXPLAIN_PROMPT},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ]
+
+
+async def stream_quiz_explanation(
+    quiz: dict[str, Any], settings: dict[str, Any]
+) -> AsyncIterator[str]:
+    if quiz.get("explanation_message_id"):
+        existing = db.get_message(str(quiz["explanation_message_id"]))
+        if existing:
+            yield sse("done", {"ok": True, "already": True, "message": _message_public(existing)})
+            return
+    attempt = db.get_latest_quiz_attempt(quiz["id"])
+    if not attempt:
+        yield sse("error", {"message": "这份小测还没有交卷。"})
+        return
+    wrong = [
+        result for result in attempt.get("results", []) if not result.get("correct")
+    ]
+    if not wrong:
+        yield sse("done", {"ok": True, "already": True, "message": None})
+        return
+    conversation_id = quiz.get("conversation_id")
+    if not conversation_id:
+        yield sse("error", {"message": "这份小测没有关联会话。"})
+        return
+
+    message = db.add_message(conversation_id, "assistant", "", status="streaming")
+    yield sse("message_start", {"message_id": message["id"]})
+    content = ""
+    try:
+        if settings.get("mock_llm") or os.environ.get("EXAMSAVER_MOCK_LLM", "").lower() in {
+            "1",
+            "true",
+            "yes",
+        }:
+            text = mock_quiz_explanation(quiz, attempt)
+            for index in range(0, len(text), 28):
+                chunk = text[index : index + 28]
+                content += chunk
+                yield sse("delta", {"text": chunk})
+                await asyncio.sleep(0.01)
+        else:
+            llm = build_llm(settings)
+            async for chunk in llm.stream(
+                quiz_explanation_prompt(quiz, attempt),
+                temperature=0.3,
+                max_tokens=2200,
+            ):
+                content += chunk
+                yield sse("delta", {"text": chunk})
+        if not content.strip():
+            raise QuizError("模型没有生成错题讲解。")
+        db.update_message(message["id"], content=content, status="complete")
+        db.set_quiz_explanation(quiz["id"], message["id"])
+        db.touch_conversation(conversation_id)
+        final = db.get_message(message["id"])
+        yield sse(
+            "done",
+            {
+                "ok": True,
+                "already": False,
+                "quiz_id": quiz["id"],
+                "message": _message_public(final) if final else None,
+            },
+        )
+    except asyncio.CancelledError:
+        db.update_message(message["id"], content=content, status="incomplete")
+        raise
+    except Exception as exc:
+        text = friendly_error(exc)
+        db.update_message(message["id"], content=content or text, status="error")
+        yield sse("error", {"message": text})
 
 
 async def explain_quiz(
@@ -1118,6 +1358,45 @@ def _message_public(message: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+@app.get("/api/backup")
+async def download_backup():
+    try:
+        path = await asyncio.to_thread(create_backup)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"创建备份失败：{str(exc)[:200]}") from exc
+    return FileResponse(
+        path,
+        media_type="application/zip",
+        filename="Examsaver-backup.zip",
+        background=BackgroundTask(path.unlink, missing_ok=True),
+    )
+
+
+@app.post("/api/backup/restore")
+async def restore_backup_endpoint(file: UploadFile = File(...)):
+    fd, name = tempfile.mkstemp(prefix="examsaver-restore-", suffix=".zip")
+    os.close(fd)
+    path = Path(name)
+    try:
+        total = 0
+        with path.open("wb") as handle:
+            while chunk := await file.read(1024 * 1024):
+                total += len(chunk)
+                if total > 512 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="备份文件超过 512 MB 限制")
+                handle.write(chunk)
+        result = await asyncio.to_thread(restore_backup, path)
+        return result
+    except BackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"恢复备份失败：{str(exc)[:200]}") from exc
+    finally:
+        path.unlink(missing_ok=True)
+
+
 @app.get("/api/health")
 async def health():
     return {"ok": True, "name": APP_NAME, "version": APP_VERSION}
@@ -1174,6 +1453,53 @@ async def conversations():
 async def create_conversation(payload: ConversationCreate):
     conversation = db.create_conversation(payload.title or "新会话")
     return conversation
+
+
+@app.post("/api/conversations/{conversation_id}/edit-last")
+async def edit_last_turn(conversation_id: str):
+    if not db.get_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    turn = db.delete_last_turn(conversation_id, include_user=True)
+    if not turn:
+        raise HTTPException(status_code=404, detail="没有可编辑的上一条消息")
+    message = dict(turn["message"])
+    uploads = [
+        upload
+        for upload_id in turn.get("upload_ids", [])
+        if (upload := db.get_upload(upload_id)) is not None
+    ]
+    message["assets"] = []
+    message["uploads"] = uploads
+    return {
+        "message": _message_public(message),
+        "upload_ids": turn.get("upload_ids", []),
+        "deleted_message_ids": turn.get("deleted_message_ids", []),
+    }
+
+
+@app.get("/api/conversations/search")
+async def search_conversations_endpoint(q: str = ""):
+    return {"conversations": db.search_conversations(q)}
+
+
+@app.get("/api/mistakes")
+async def mistakes_endpoint():
+    items = db.list_mistakes()
+    topics: dict[str, dict[str, Any]] = {}
+    for item in items:
+        topic = item["topic"]
+        entry = topics.setdefault(
+            topic,
+            {"topic": topic, "wrong_count": 0, "last_wrong_at": item["created_at"]},
+        )
+        entry["wrong_count"] += 1
+        if item["created_at"] > entry["last_wrong_at"]:
+            entry["last_wrong_at"] = item["created_at"]
+    return {
+        "items": items,
+        "topics": sorted(topics.values(), key=lambda item: item["last_wrong_at"], reverse=True),
+        "count": len(items),
+    }
 
 
 @app.get("/api/conversations/{conversation_id}")
@@ -1460,6 +1786,18 @@ async def explain_quiz_endpoint(quiz_id: str):
         ) from exc
 
 
+@app.post("/api/quiz/{quiz_id}/explain/stream")
+async def stream_explain_quiz_endpoint(quiz_id: str):
+    quiz = db.get_quiz(quiz_id)
+    if not quiz:
+        raise HTTPException(status_code=404, detail="测验不存在")
+    return StreamingResponse(
+        stream_quiz_explanation(quiz, db.get_settings()),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/api/coach/{conversation_id}")
 async def coach_state(conversation_id: str):
     session = db.get_active_coach_session(conversation_id)
@@ -1492,21 +1830,35 @@ async def chat(payload: ChatRequest):
     if not conversation:
         raise HTTPException(status_code=404, detail="会话不存在")
 
-    uploads = []
-    for upload_id in payload.upload_ids[:8]:
-        upload = db.get_upload(upload_id)
-        if upload:
-            uploads.append(upload)
-    user_text = payload.message.strip()
-    if not user_text and uploads:
-        user_text = "请根据附件内容帮我讲解。"
-    if not user_text:
-        raise HTTPException(status_code=400, detail="消息或附件不能为空")
-
-    user_message = db.add_message(payload.conversation_id, "user", user_text)
-    if uploads:
-        db.attach_uploads(user_message["id"], [upload["id"] for upload in uploads])
-    db.maybe_set_title(payload.conversation_id, user_text)
+    uploads: list[dict[str, Any]] = []
+    if payload.regenerate:
+        turn = db.delete_last_turn(payload.conversation_id, include_user=False)
+        if not turn:
+            raise HTTPException(status_code=400, detail="没有可重新生成的上一条对话")
+        uploads = [
+            upload
+            for upload_id in turn.get("upload_ids", [])
+            if (upload := db.get_upload(upload_id)) is not None
+        ]
+        user_text = str(turn["message"].get("content") or "").strip()
+        if not user_text and uploads:
+            user_text = "请根据附件内容帮我讲解。"
+        if not user_text:
+            raise HTTPException(status_code=400, detail="上一条消息为空，无法重新生成")
+    else:
+        for upload_id in payload.upload_ids[:8]:
+            upload = db.get_upload(upload_id)
+            if upload:
+                uploads.append(upload)
+        user_text = payload.message.strip()
+        if not user_text and uploads:
+            user_text = "请根据附件内容帮我讲解。"
+        if not user_text:
+            raise HTTPException(status_code=400, detail="消息或附件不能为空")
+        user_message = db.add_message(payload.conversation_id, "user", user_text)
+        if uploads:
+            db.attach_uploads(user_message["id"], [upload["id"] for upload in uploads])
+        db.maybe_set_title(payload.conversation_id, user_text)
     safety_text = user_text + "\n" + "\n".join(
         (upload.get("text_content") or "")[:5000] for upload in uploads
     )
@@ -1547,6 +1899,7 @@ async def chat(payload: ChatRequest):
     messages = db.get_messages(payload.conversation_id)
 
     async def event_stream() -> AsyncIterator[str]:
+        nonlocal messages
         assets: list[dict[str, Any]] = []
         web_results: list[dict[str, str]] = []
         try:
@@ -1595,6 +1948,35 @@ async def chat(payload: ChatRequest):
             else:
                 yield sse("stage", {"stage": "writing", "label": "正在讲解"})
 
+            if uploads and build_vision_llm(settings):
+                image_uploads = [
+                    upload
+                    for upload in uploads
+                    if upload.get("is_image") and not (upload.get("text_content") or "").strip()
+                ]
+                if image_uploads:
+                    yield sse("stage", {"stage": "vision", "label": "正在读取图片内容"})
+                    for upload in image_uploads[:5]:
+                        try:
+                            description = await describe_image(upload, settings)
+                        except Exception as exc:
+                            logger.info("vision description failed: %s", exc)
+                            description = ""
+                        if description:
+                            db.update_upload_text(upload["id"], description)
+                            upload["text_content"] = description
+                    messages = db.get_messages(payload.conversation_id)
+
+            memory_extra = ""
+            if len(messages) > 12:
+                yield sse("stage", {"stage": "memory", "label": "正在整理长期记忆"})
+            try:
+                memory_extra = await build_memory_context(
+                    payload.conversation_id, messages, user_text, settings
+                )
+            except Exception as exc:
+                logger.info("long-context memory unavailable: %s", exc)
+
             coach_session: dict[str, Any] | None = None
             if payload.mode == "coach":
                 yield sse("stage", {"stage": "coaching", "label": "正在准备辅导"})
@@ -1617,9 +1999,12 @@ async def chat(payload: ChatRequest):
                 system += "\n\n" + build_image_context(assets)
             if web_results:
                 system += "\n\n" + format_web_context(web_results)
+            if memory_extra:
+                system += "\n\n## 长期记忆\n" + memory_extra
+            context_budget = max(4000, min(200000, int(settings.get("context_chars") or 48000)))
             history = build_history(
                 messages,
-                max_chars=max(4000, min(200000, int(settings.get("context_chars") or 48000))),
+                max_chars=int(context_budget * (0.68 if memory_extra else 1.0)),
             )
             llm_messages = [{"role": "system", "content": system}] + history
 

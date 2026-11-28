@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -166,6 +167,54 @@ class LLMClient:
             )
         return str(content or "").strip()
 
+    async def complete_vision(
+        self,
+        prompt: str,
+        images: list[tuple[str, bytes]],
+        *,
+        temperature: float = 0.2,
+        max_tokens: int = 1200,
+    ) -> str:
+        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for mime, data in images:
+            encoded = base64.b64encode(data).decode("ascii")
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime or 'image/png'};base64,{encoded}"},
+                }
+            )
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": content}],
+            "stream": False,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        timeout = httpx.Timeout(connect=15, read=self.timeout, write=30, pool=15)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                _chat_url(self.base_url), headers=self._headers(), json=payload
+            )
+            if response.status_code >= 400:
+                raise LLMError(
+                    f"视觉模型返回 {response.status_code}：{_error_text(response)}"
+                )
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise LLMError("视觉模型返回了无法解析的响应") from exc
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMError("视觉模型没有返回 choices")
+        message = choices[0].get("message") or {}
+        result = message.get("content")
+        if isinstance(result, list):
+            result = "".join(
+                part.get("text", "") for part in result if isinstance(part, dict)
+            )
+        return str(result or "").strip()
+
     async def stream(
         self,
         messages: list[dict[str, str]],
@@ -248,6 +297,11 @@ class MockLLM:
                 },
                 ensure_ascii=False,
             )
+        if "学习对话摘要器" in system:
+            return (
+                "学生正在使用演示模式学习。当前对话涉及一个知识点，"
+                "已经讨论了概念、适用条件和常见易错点；尚未出现真实模型生成的长期摘要。"
+            )
         if "图片检索规划器" in system:
             return json.dumps(
                 {
@@ -264,6 +318,54 @@ class MockLLM:
                 "不用急着算最终结果，我会根据你的这一步继续提示。"
             )
         return "OK"
+
+    async def complete_vision(
+        self,
+        prompt: str,
+        images: list[tuple[str, bytes]],
+        *,
+        temperature: float = 0.2,
+        max_tokens: int = 1200,
+    ) -> str:
+        content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for mime, data in images:
+            encoded = base64.b64encode(data).decode("ascii")
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime or 'image/png'};base64,{encoded}"},
+                }
+            )
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": content}],
+            "stream": False,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        timeout = httpx.Timeout(connect=15, read=self.timeout, write=30, pool=15)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                _chat_url(self.base_url), headers=self._headers(), json=payload
+            )
+            if response.status_code >= 400:
+                raise LLMError(
+                    f"视觉模型返回 {response.status_code}：{_error_text(response)}"
+                )
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise LLMError("视觉模型返回了无法解析的响应") from exc
+        choices = data.get("choices") or []
+        if not choices:
+            raise LLMError("视觉模型没有返回 choices")
+        message = choices[0].get("message") or {}
+        result = message.get("content")
+        if isinstance(result, list):
+            result = "".join(
+                part.get("text", "") for part in result if isinstance(part, dict)
+            )
+        return str(result or "").strip()
 
     async def stream(
         self,

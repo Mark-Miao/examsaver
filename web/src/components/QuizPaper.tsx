@@ -1,11 +1,13 @@
 import { CheckCircle2, ClipboardCheck, Loader2, RotateCcw, XCircle } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { explainQuiz, gradeQuiz } from '../api'
+import { gradeQuiz, streamQuizExplanation } from '../api'
 import type { Message, Quiz, QuizGradeResult, QuizResultQuestion } from '../types'
 
 interface Props {
   quiz: Quiz
   onGraded: () => void
+  onExplanationStart: (messageId: string) => void
+  onExplanationDelta: (messageId: string, text: string) => void
   onExplanation: (message: Message) => void
 }
 
@@ -56,7 +58,13 @@ function answersFromAttempt(quiz: Quiz): Record<string, unknown> {
   )
 }
 
-export function QuizPaper({ quiz, onGraded, onExplanation }: Props) {
+export function QuizPaper({
+  quiz,
+  onGraded,
+  onExplanationStart,
+  onExplanationDelta,
+  onExplanation,
+}: Props) {
   const [answers, setAnswers] = useState<Record<string, unknown>>(() =>
     answersFromAttempt(quiz),
   )
@@ -85,12 +93,25 @@ export function QuizPaper({ quiz, onGraded, onExplanation }: Props) {
     if (explaining || explained) return
     setExplaining(true)
     setError(null)
+    let streamMessageId = ''
     try {
-      const response = await explainQuiz(quiz.id)
-      if (response.message) {
-        setExplained(true)
-        onExplanation(response.message)
-      }
+      await streamQuizExplanation(quiz.id, {
+        onEvent: (event, data) => {
+          if (event === 'message_start') {
+            streamMessageId = String(data?.message_id || '')
+            if (streamMessageId) onExplanationStart(streamMessageId)
+          } else if (event === 'delta') {
+            const messageId = String(data?.message_id || streamMessageId)
+            const text = String(data?.text || '')
+            if (messageId && text) onExplanationDelta(messageId, text)
+          } else if (event === 'done') {
+            setExplained(true)
+            if (data?.message) onExplanation(data.message as Message)
+          } else if (event === 'error') {
+            setError(String(data?.message || '讲解生成失败'))
+          }
+        },
+      })
     } catch (explanationError) {
       setError(
         explanationError instanceof Error

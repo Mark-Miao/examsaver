@@ -3,7 +3,9 @@ import {
   BookOpen,
   FlaskConical,
   Image as ImageIcon,
+  Pencil,
   PencilRuler,
+  RefreshCw,
   ShieldCheck,
   X,
 } from 'lucide-react'
@@ -19,7 +21,11 @@ interface Props {
   onOpenSettings: () => void
   onSuggestion: (text: string) => void
   onQuizGraded: () => void
+  onQuizExplanationStart: (messageId: string) => void
+  onQuizExplanationDelta: (messageId: string, text: string) => void
   onQuizExplanation: (message: Message) => void
+  onRegenerate: () => void
+  onEditLast: () => void
 }
 
 const GREETINGS = [
@@ -71,7 +77,11 @@ export function ChatView({
   onOpenSettings,
   onSuggestion,
   onQuizGraded,
+  onQuizExplanationStart,
+  onQuizExplanationDelta,
   onQuizExplanation,
+  onRegenerate,
+  onEditLast,
 }: Props) {
   const bottomRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -188,18 +198,34 @@ export function ChatView({
     <div className="chat-scroll" ref={scrollRef}>
       <div className="message-list">
         {messages.map((message, index) => (
-          <MessageBubble
-            key={message.id}
-            message={message}
-            stage={
-              loading && index === messages.length - 1 && message.role === 'assistant'
-                ? stage
-                : undefined
-            }
-            onImageOpen={setLightbox}
-            onQuizGraded={onQuizGraded}
-            onQuizExplanation={onQuizExplanation}
-          />
+          <div className="message-block" key={message.id}>
+            <MessageBubble
+              message={message}
+              stage={
+                loading && index === messages.length - 1 && message.role === 'assistant'
+                  ? stage
+                  : undefined
+              }
+              onImageOpen={setLightbox}
+              onQuizGraded={onQuizGraded}
+              onQuizExplanationStart={onQuizExplanationStart}
+              onQuizExplanationDelta={onQuizExplanationDelta}
+              onQuizExplanation={onQuizExplanation}
+            />
+            {!loading &&
+              index === messages.length - 1 &&
+              message.role === 'assistant' &&
+              message.status !== 'streaming' && (
+                <div className="message-actions">
+                  <button type="button" onClick={onRegenerate}>
+                    <RefreshCw size={13} /> 重新生成
+                  </button>
+                  <button type="button" onClick={onEditLast}>
+                    <Pencil size={13} /> 编辑上一条
+                  </button>
+                </div>
+              )}
+          </div>
         ))}
         <div ref={bottomRef} />
       </div>

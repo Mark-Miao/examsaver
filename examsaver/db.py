@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -80,6 +81,13 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_messages_conversation
               ON messages(conversation_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS conversation_summaries (
+              conversation_id TEXT PRIMARY KEY,
+              summary TEXT NOT NULL DEFAULT '',
+              summarized_message_id TEXT,
+              updated_at TEXT NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS assets (
               id TEXT PRIMARY KEY,
@@ -465,6 +473,230 @@ def get_messages(conversation_id: str) -> list[dict[str, Any]]:
             message["uploads"] = [dict(upload) for upload in uploads]
             messages.append(message)
     return messages
+
+
+def get_conversation_summary(conversation_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM conversation_summaries WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+    return row_to_dict(row)
+
+
+def upsert_conversation_summary(
+    conversation_id: str, summary: str, summarized_message_id: str | None
+) -> None:
+    now = utc_now()
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO conversation_summaries(
+              conversation_id, summary, summarized_message_id, updated_at
+            ) VALUES (?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+              summary = excluded.summary,
+              summarized_message_id = excluded.summarized_message_id,
+              updated_at = excluded.updated_at
+            """,
+            (conversation_id, summary, summarized_message_id, now),
+        )
+
+
+def _like_terms(text: str, limit: int = 6) -> list[str]:
+    cleaned = re.sub(r"\s+", " ", text or "").strip()[:240]
+    chunks = [
+        chunk
+        for chunk in re.split(r"[^\w\u4e00-\u9fff]+", cleaned)
+        if len(chunk) >= 2
+    ]
+    terms: list[str] = []
+    for chunk in chunks:
+        if len(chunk) <= 8:
+            terms.append(chunk)
+        else:
+            for index in range(0, len(chunk) - 2, 3):
+                terms.append(chunk[index : index + 3])
+    return list(dict.fromkeys(terms))[:limit]
+
+
+def search_messages(
+    conversation_id: str,
+    query: str,
+    *,
+    limit: int = 4,
+    exclude_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    terms = _like_terms(query)
+    if not terms:
+        return []
+    exclude_ids = exclude_ids or set()
+    clauses = " OR ".join("m.content LIKE ?" for _ in terms)
+    params: list[Any] = [conversation_id] + [f"%{term}%" for term in terms]
+    excluded = ""
+    if exclude_ids:
+        placeholders = ",".join("?" for _ in exclude_ids)
+        excluded = f" AND m.id NOT IN ({placeholders})"
+        params.extend(sorted(exclude_ids))
+    params.append(limit)
+    with connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT m.id, m.role, m.content, m.created_at
+            FROM messages m
+            WHERE m.conversation_id = ?
+              AND m.role IN ('user', 'assistant')
+              AND ({clauses})
+              {excluded}
+            ORDER BY m.created_at DESC, m.rowid DESC
+            LIMIT ?
+            """,
+            params,
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def search_conversations(query: str, limit: int = 20) -> list[dict[str, Any]]:
+    terms = _like_terms(query, limit=8)
+    if not terms:
+        return []
+    message_clauses = " OR ".join("m.content LIKE ?" for _ in terms)
+    title_clauses = " OR ".join("c.title LIKE ?" for _ in terms)
+    values = [f"%{term}%" for term in terms]
+    message_params = values * 2  # snippet subquery + exists subquery
+    sql_params: list[Any] = [*values, *message_params, limit]
+    with connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT c.*,
+                   (SELECT substr(m.content, 1, 180)
+                    FROM messages m
+                    WHERE m.conversation_id = c.id AND ({message_clauses})
+                    ORDER BY m.created_at DESC, m.rowid DESC
+                    LIMIT 1) AS snippet
+            FROM conversations c
+            WHERE c.deleted_at IS NULL
+              AND (({title_clauses}) OR EXISTS (
+                SELECT 1 FROM messages m
+                WHERE m.conversation_id = c.id AND ({message_clauses})
+              ))
+            ORDER BY c.updated_at DESC
+            LIMIT ?
+            """,
+            sql_params,
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_upload_text(upload_id: str, text_content: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE uploads SET text_content = ? WHERE id = ?",
+            ((text_content or "")[:8000], upload_id),
+        )
+
+
+def list_mistakes(limit: int = 200) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT qa.results_json, qa.score, qa.created_at, q.id AS quiz_id,
+                   q.topic, q.conversation_id, c.title AS conversation_title
+            FROM quiz_attempts qa
+            JOIN quizzes q ON q.id = qa.quiz_id
+            JOIN conversations c ON c.id = q.conversation_id
+            WHERE qa.id = (
+              SELECT qa2.id FROM quiz_attempts qa2
+              WHERE qa2.quiz_id = qa.quiz_id
+              ORDER BY qa2.created_at DESC, qa2.rowid DESC
+              LIMIT 1
+            )
+            ORDER BY qa.created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    mistakes: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            results = json.loads(row["results_json"])
+        except (TypeError, ValueError):
+            continue
+        for result in results if isinstance(results, list) else []:
+            if result.get("correct"):
+                continue
+            mistakes.append(
+                {
+                    "quiz_id": row["quiz_id"],
+                    "topic": row["topic"],
+                    "conversation_id": row["conversation_id"],
+                    "conversation_title": row["conversation_title"],
+                    "attempt_score": row["score"],
+                    "created_at": row["created_at"],
+                    **result,
+                }
+            )
+    return mistakes
+
+
+def delete_last_turn(conversation_id: str, *, include_user: bool) -> dict[str, Any] | None:
+    with connect() as conn:
+        last = conn.execute(
+            """
+            SELECT rowid, * FROM messages
+            WHERE conversation_id = ? AND role = 'user'
+            ORDER BY rowid DESC LIMIT 1
+            """,
+            (conversation_id,),
+        ).fetchone()
+        if last is None:
+            return None
+        upload_rows = conn.execute(
+            "SELECT upload_id FROM message_uploads WHERE message_id = ? ORDER BY position",
+            (last["id"],),
+        ).fetchall()
+        if include_user:
+            where = "conversation_id = ? AND rowid >= ?"
+            params: tuple[Any, ...] = (conversation_id, last["rowid"])
+        else:
+            where = "conversation_id = ? AND rowid > ?"
+            params = (conversation_id, last["rowid"])
+        deleted = [
+            row["id"]
+            for row in conn.execute(
+                f"SELECT id FROM messages WHERE {where}", params
+            ).fetchall()
+        ]
+        if deleted:
+            placeholders = ",".join("?" for _ in deleted)
+            quiz_ids = [
+                row["id"]
+                for row in conn.execute(
+                    f"SELECT id FROM quizzes WHERE message_id IN ({placeholders})",
+                    deleted,
+                ).fetchall()
+            ]
+            if quiz_ids:
+                qplaceholders = ",".join("?" for _ in quiz_ids)
+                conn.execute(
+                    f"DELETE FROM quiz_followups WHERE quiz_id IN ({qplaceholders})",
+                    quiz_ids,
+                )
+                conn.execute(
+                    f"DELETE FROM quizzes WHERE id IN ({qplaceholders})", quiz_ids
+                )
+            conn.execute(
+                f"DELETE FROM messages WHERE id IN ({placeholders})", deleted
+            )
+        conn.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (utc_now(), conversation_id),
+        )
+    return {
+        "message": dict(last),
+        "upload_ids": [row["upload_id"] for row in upload_rows],
+        "deleted_message_ids": deleted,
+    }
 
 
 def attach_assets(message_id: str, asset_ids: list[str]) -> None:

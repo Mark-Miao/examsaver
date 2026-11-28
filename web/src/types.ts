@@ -61,6 +61,9 @@ export interface Settings {
   llm_api_key: string
   has_llm_key: boolean
   llm_local: boolean
+  vision_base_url: string
+  vision_model: string
+  has_vision_api_key: boolean
   secret_backend: string
   images_enabled: boolean
   image_count: number
@@ -90,6 +93,7 @@ export interface ChatPayload {
   conversation_id: string
   message: string
   mode: ChatMode
+  regenerate?: boolean
   images_enabled: boolean
   image_count: number
   upload_ids: string[]
@@ -170,6 +174,45 @@ export interface QuizGradeResult {
     ease: number
     reps: number
   }
+}
+
+export interface SearchConversation extends Conversation {
+  snippet?: string | null
+}
+
+export interface MistakeItem {
+  quiz_id: string
+  topic: string
+  conversation_id: string
+  conversation_title: string
+  attempt_score: number
+  created_at: string
+  id: string
+  type: 'mcq' | 'true_false' | 'short'
+  stem: string
+  options?: string[]
+  student_answer: unknown
+  correct_answer: unknown
+  feedback: string
+  explanation: string
+}
+
+export interface MistakeTopic {
+  topic: string
+  wrong_count: number
+  last_wrong_at: string
+}
+
+export interface MistakesResponse {
+  items: MistakeItem[]
+  topics: MistakeTopic[]
+  count: number
+}
+
+export interface EditLastTurnResult {
+  message: Message
+  upload_ids: string[]
+  deleted_message_ids: string[]
 }
 
 export interface ReviewItem {

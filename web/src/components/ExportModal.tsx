@@ -370,6 +370,40 @@ export function ExportModal({ open, title, messages, onClose }: Props) {
                     ))}
                   </div>
                 )}
+                {message.quiz && (
+                  <div className="export-quiz">
+                    <div className="export-quiz-head">
+                      <strong>随堂小测 · {message.quiz.topic}</strong>
+                      {message.quiz.attempt && (
+                        <span>{message.quiz.attempt.score} 分</span>
+                      )}
+                    </div>
+                    {message.quiz.questions.map((question, index) => {
+                      const outcome = message.quiz?.attempt?.results.find(
+                        (item) => item.id === question.id,
+                      )
+                      return (
+                        <div className="export-quiz-question" key={question.id}>
+                          <p>
+                            {index + 1}. {question.stem}
+                          </p>
+                          {question.options?.map((option, optionIndex) => (
+                            <span className="export-quiz-option" key={option}>
+                              {String.fromCharCode(65 + optionIndex)}. {option}
+                            </span>
+                          ))}
+                          {outcome && (
+                            <p className={outcome.correct ? 'export-quiz-ok' : 'export-quiz-bad'}>
+                              {outcome.correct ? '回答正确' : '需要订正'}
+                              {!outcome.correct && ` · 正确答案：${String(outcome.correct_answer)}`}
+                              {outcome.feedback ? ` · ${outcome.feedback}` : ''}
+                            </p>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
               </section>
             ))}
             <footer className="export-footer">
