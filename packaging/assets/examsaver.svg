@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Examsaver 应用图标</title>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="#f7f4ed" stroke="#e3ded2" stroke-width="6"/>
+  <g transform="translate(-6.1 50.6) scale(4.0476)" fill="none" stroke="#ad5233" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M70 198V64L79 30L103 52H153L177 30L186 64V198L128 171L70 198Z"/>
+    <circle cx="105" cy="103" r="14"/>
+    <circle cx="151" cy="103" r="14"/>
+    <path d="M121 129Q128 137 135 129" stroke-width="7"/>
+  </g>
+  <g transform="translate(-6.1 50.6) scale(4.0476)">
+    <circle cx="105" cy="103" r="3.5" fill="#ad5233"/>
+    <circle cx="151" cy="103" r="3.5" fill="#ad5233"/>
+    <g fill="none" stroke="#d88b70" stroke-width="5" stroke-linecap="round">
+      <path d="M84 128q5 4 10 0"/>
+      <path d="M162 128q5 4 10 0"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,160 @@
+name: Build installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-22.04
+            artifact: linux-x86_64
+          - name: Windows x64
+            os: windows-latest
+            artifact: windows-x64
+          - name: macOS
+            os: macos-15
+            artifact: macos
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build WebUI
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[build]"
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          VERSION=$(python - <<'PY'
+          import tomllib
+          with open("pyproject.toml", "rb") as handle:
+              print(tomllib.load(handle)["project"]["version"])
+          PY
+          )
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build application bundle
+        run: >
+          python -m PyInstaller packaging/examsaver.spec
+          --noconfirm --clean --distpath dist --workpath build/pyinstaller
+
+      - name: Package Linux deb and portable tar
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/build_deb.sh
+
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/build_appimage.sh
+
+      - name: Package Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            "/DMyAppVersion=$env:VERSION" `
+            "packaging\windows\examsaver.iss"
+
+      - name: Package macOS DMG
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p release/dmg
+          codesign --force --deep --sign - dist/Examsaver.app
+          cp -R dist/Examsaver.app release/dmg/
+          ln -s /Applications release/dmg/Applications
+          ARCH=$(uname -m)
+          hdiutil create \
+            -volname "Examsaver" \
+            -srcfolder release/dmg \
+            -ov -format UDZO \
+            "release/Examsaver-${VERSION}-macos-${ARCH}.dmg"
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Examsaver-${{ matrix.artifact }}
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.tar.gz
+            release/*.exe
+            release/*.dmg
+          if-no-files-found: error
+
+
+  release:
+    name: Create GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release metadata
+        uses: actions/checkout@v4
+
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Remove previous release if present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release delete "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --yes
+          fi
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Examsaver ${GITHUB_REF_NAME}" \
+            --notes-file packaging/release-notes.md \
+            --verify-tag \
+            --latest

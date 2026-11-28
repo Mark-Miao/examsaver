@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f4ed" />
+    <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem('examsaver-theme')
+          const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          const themeName =
+            saved === 'light' || saved === 'dark' ? saved : prefersDark ? 'dark' : 'light'
+          document.documentElement.dataset.theme = themeName
+          document
+            .querySelector('meta[name="theme-color"]')
+            ?.setAttribute('content', themeName === 'dark' ? '#1a1916' : '#f7f4ed')
+        } catch {
+          document.documentElement.dataset.theme = 'light'
+        }
+      })()
+    </script>
+    <title>Examsaver · 本地学习助手</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

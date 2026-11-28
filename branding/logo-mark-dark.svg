@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="56 18 144 194" role="img" aria-labelledby="title">
+  <title id="title">Examsaver 书签猫头鹰标志（深色背景）</title>
+  <g fill="none" stroke="#e0916f" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M70 198V64L79 30L103 52H153L177 30L186 64V198L128 171L70 198Z"/>
+    <circle cx="105" cy="103" r="14"/>
+    <circle cx="151" cy="103" r="14"/>
+    <path d="M121 129Q128 137 135 129" stroke-width="7"/>
+  </g>
+  <circle cx="105" cy="103" r="3.5" fill="#e0916f"/>
+  <circle cx="151" cy="103" r="3.5" fill="#e0916f"/>
+  <g fill="none" stroke="#d4a171" stroke-width="5" stroke-linecap="round">
+    <path d="M84 128q5 4 10 0"/>
+    <path d="M162 128q5 4 10 0"/>
+  </g>
+</svg>

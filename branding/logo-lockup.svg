@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="440" viewBox="0 0 640 220" role="img" aria-labelledby="title">
+  <title id="title">Examsaver 标志</title>
+  <g transform="translate(24 20) scale(0.75)" fill="none" stroke="#ad5233" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M70 198V64L79 30L103 52H153L177 30L186 64V198L128 171L70 198Z"/>
+    <circle cx="105" cy="103" r="14"/>
+    <circle cx="151" cy="103" r="14"/>
+    <path d="M121 129Q128 137 135 129" stroke-width="7"/>
+  </g>
+  <g transform="translate(24 20) scale(0.75)">
+    <circle cx="105" cy="103" r="3.5" fill="#ad5233"/>
+    <circle cx="151" cy="103" r="3.5" fill="#ad5233"/>
+    <g fill="none" stroke="#d88b70" stroke-width="5" stroke-linecap="round">
+      <path d="M84 128q5 4 10 0"/>
+      <path d="M162 128q5 4 10 0"/>
+    </g>
+  </g>
+  <text x="188" y="137" fill="#1f1d19" font-family="Georgia, 'Times New Roman', 'Noto Serif CJK SC', serif" font-size="64" letter-spacing="-2.4">Examsaver</text>
+</svg>
