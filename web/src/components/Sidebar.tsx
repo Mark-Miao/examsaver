@@ -144,7 +144,7 @@ export function Sidebar({
                 : '未配置模型'}
           </span>
         </div>
-        <p className="sidebar-version">v0.5 · 本地保存</p>
+        <p className="sidebar-version">v1.0 · 本地保存</p>
       </div>
     </aside>
   )

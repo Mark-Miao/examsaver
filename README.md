@@ -6,7 +6,7 @@
 
 面向高中生和大学生的本地优先 AI 学习助手。用你自己的模型 API Key，会话、图片缓存和学习记录都保存在本机。
 
-> 当前是 **v0.5 可运行版本**：聊天、会话历史/恢复/删除、流式回答、Markdown/KaTeX、自动配图、化学结构检索、基础安全策略、本地符号验算/函数图/几何图/受力图/电路图/分子结构、聊天记录导出、交互式自测/判分/补救、完整 FSRS 复习、服务器强制的辅导答案门禁、SearXNG 网页搜索、拖拽文件上传和可配置端口已经可用。
+> 当前是 **v1.0 可运行版本**：聊天、会话历史/恢复/删除、流式回答、Markdown/KaTeX、自动配图、化学结构检索、基础安全策略、本地符号验算/函数图/几何图/受力图/电路图/分子结构、聊天记录导出、交互式自测/判分/补救、完整 FSRS 复习、服务器强制的辅导答案门禁、SearXNG 网页搜索、拖拽文件上传和可配置端口已经可用。
 
 ## 已实现
 
@@ -144,7 +144,7 @@ GitHub Actions 工作流 `.github/workflows/build-installers.yml` 会构建：
 cd web && pnpm install && pnpm build && cd ..
 .venv/bin/pip install -e ".[build]"
 .venv/bin/python -m PyInstaller packaging/examsaver.spec --noconfirm --clean
-VERSION=0.5.0 ARCH=x86_64 bash packaging/linux/build_appimage.sh
+VERSION=1.0.0 ARCH=x86_64 bash packaging/linux/build_appimage.sh
 ```
 
 PyInstaller 不能从 Linux 交叉编译 Windows/macOS 版本，因此这两个平台由 CI 对应 runner 构建。
