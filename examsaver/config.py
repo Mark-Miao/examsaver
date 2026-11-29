@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "Examsaver"
-APP_VERSION = "2.0.0"
+APP_VERSION = "3.0.0"
 
 FROZEN = bool(getattr(sys, "frozen", False))
 ROOT = (

@@ -6,7 +6,7 @@
 
 面向高中生和大学生的本地优先 AI 学习助手。用你自己的模型 API Key，会话、图片缓存和学习记录都保存在本机。
 
-> 当前是 **v2.0 可运行版本**：在 v1.0 的聊天、自动配图、随堂小测、FSRS 复习、辅导门禁和跨平台安装包之上，新增长期记忆、视觉模型读图、错题本、复习提醒、停止/重新生成/编辑上一条、会话搜索、备份恢复、流式错题讲解和首次启动引导。
+> 当前是 **v3.0 可运行版本**：在 v2.0 的长对话记忆、视觉读图、错题本和跨平台安装包之上，新增学习模式讲解详细度（详细 / 中等 / 粗略），以及大范围学习请求的课程拆分：AI 会先给出覆盖全部知识点的课程路线图，再按详细度一课、一章或一单元地讲，避免一次塞满或静默漏点。
 
 ## 已实现
 
@@ -28,6 +28,8 @@
 - **其他图源**：Wikimedia Commons、Openverse（无需 Key，但中国大陆可能无法直连）；Pexels、Unsplash、Pixabay（在设置中填自己的 Key）。
 - **只使用许可清晰来源**：CC0 / Public Domain / CC BY / CC BY-SA / Pexels License / Unsplash License / Pixabay Content License；PubChem 和 NCI CACTUS 为公开数据/图像来源，不接入全网无许可图片搜索。
 - **学习模式**：按“目标 → 概念 → 图示 → 例题 → 易错点 → 小结 → 自测题”组织回答。
+- **讲解详细度**：学习模式输入框旁可选择详细、中等、粗略。详细按一小节/概念簇精讲（1-3 个知识点），中等按章/节讲解（3-6 个知识点），粗略按单元/大章搭框架（5-8 个知识点）。选择会记住，并随每次请求发送给模型。
+- **课程拆分**：当学生要求学完一本书、一个单元、一章，或知识点太多一次讲不完时，AI 先给出覆盖全部单元、章节和知识点的“课程路线图”，然后按当前详细度只讲当前一课/章/单元；结尾列出覆盖检查与下一项，回复“继续”即可推进。暂时略讲的内容会明确标注“待补”，不会静默遗漏。
 - **辅导模式**：服务端先独立解题并保存答案/提示阶梯，辅导模型只拿到当前提示；会检测并拦截最终答案泄露，学生请求后才允许看完整解答。
 - **随堂小测试卷**：学习模式回答结束后，自动在对话末尾生成一份以单选题为主的小测（最多 1 道简答）；在试卷内作答后交卷，客观题自动判分，简答题交给 AI 按评分要点批改。有错题时自动把批改结果交给 AI，并在对话中流式讲解错题；只有选择题且全对时，结果暂存并自动带入下一次对话。
 - **复习排期**：自测后按 FSRS 安排下次复习，侧栏“复习计划”显示到期知识点。
@@ -128,7 +130,7 @@ cd web && pnpm dev
 ## 开发与测试
 
 ```bash
-# 后端单元测试（49 个）
+# 后端单元测试（55 个）
 .venv/bin/python -m unittest discover -s tests -v
 
 # 前端类型检查
@@ -151,7 +153,7 @@ GitHub Actions 工作流 `.github/workflows/build-installers.yml` 会构建：
 cd web && pnpm install && pnpm build && cd ..
 .venv/bin/pip install -e ".[build]"
 .venv/bin/python -m PyInstaller packaging/examsaver.spec --noconfirm --clean
-VERSION=2.0.0 ARCH=x86_64 bash packaging/linux/build_appimage.sh
+VERSION=3.0.0 ARCH=x86_64 bash packaging/linux/build_appimage.sh
 ```
 
 PyInstaller 不能从 Linux 交叉编译 Windows/macOS 版本，因此这两个平台由 CI 对应 runner 构建。

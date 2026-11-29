@@ -45,6 +45,7 @@ import type {
   Quiz,
   ReviewItem,
   Settings,
+  StudyDetail,
   Upload,
 } from './types'
 
@@ -67,6 +68,15 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [mode, setMode] = useState<ChatMode>('chat')
+  const [studyDetail, setStudyDetail] = useState<StudyDetail>(() => {
+    try {
+      const saved = localStorage.getItem('examsaver-study-detail')
+      if (saved === 'detailed' || saved === 'medium' || saved === 'brief') return saved
+    } catch {
+      // Private browsing can block storage; use the default.
+    }
+    return 'medium'
+  })
   const [imagesEnabled, setImagesEnabled] = useState(true)
   const [loading, setLoading] = useState(false)
   const [stage, setStage] = useState('')
@@ -95,6 +105,14 @@ export default function App() {
   const activeIdRef = useRef<string | null>(null)
   const assistantIdRef = useRef<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('examsaver-study-detail', studyDetail)
+    } catch {
+      // The preference is still applied for this tab.
+    }
+  }, [studyDetail])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -449,6 +467,7 @@ export default function App() {
             conversation_id: conversationId,
             message: text,
             mode: sendMode,
+            study_detail: studyDetail,
             images_enabled: imagesEnabled,
             image_count: settings.image_count,
             upload_ids: sendUploads.map((upload) => upload.id),
@@ -518,6 +537,7 @@ export default function App() {
           conversation_id: conversationId,
           message: lastUser.content,
           mode,
+          study_detail: studyDetail,
           regenerate: true,
           images_enabled: imagesEnabled,
           image_count: settings.image_count,
@@ -680,8 +700,14 @@ export default function App() {
 
   const activeConversation = conversations.find((conversation) => conversation.id === activeId)
   const activeTitle = activeConversation?.title || '新对话'
+  const detailLabel =
+    studyDetail === 'detailed' ? '详细' : studyDetail === 'brief' ? '粗略' : '中等'
   const modeLabel =
-    mode === 'study' ? '学习模式' : mode === 'coach' ? '辅导模式' : '自由问答'
+    mode === 'study'
+      ? `学习模式 · ${detailLabel}讲解`
+      : mode === 'coach'
+        ? '辅导模式'
+        : '自由问答'
   const modelLabel = settings.mock_llm ? '演示模式' : settings.llm_model
 
   return (
@@ -830,6 +856,8 @@ export default function App() {
           loading={loading}
           mode={mode}
           onModeChange={setMode}
+          studyDetail={studyDetail}
+          onStudyDetailChange={setStudyDetail}
           imagesEnabled={imagesEnabled}
           onImagesEnabledChange={setImagesEnabled}
           uploads={uploads}

@@ -1,6 +1,6 @@
 import { BookOpen, Eye, FileText, Image, Lightbulb, Loader2, MessageCircle, Paperclip, Send, Square, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { Upload } from '../types'
+import type { StudyDetail, Upload } from '../types'
 
 interface Props {
   value: string
@@ -10,6 +10,8 @@ interface Props {
   loading: boolean
   mode: 'chat' | 'study' | 'coach'
   onModeChange: (mode: 'chat' | 'study' | 'coach') => void
+  studyDetail: StudyDetail
+  onStudyDetailChange: (detail: StudyDetail) => void
   imagesEnabled: boolean
   onImagesEnabledChange: (enabled: boolean) => void
   uploads: Upload[]
@@ -82,6 +84,8 @@ export function Composer({
   loading,
   mode,
   onModeChange,
+  studyDetail,
+  onStudyDetailChange,
   imagesEnabled,
   onImagesEnabledChange,
   uploads,
@@ -251,6 +255,21 @@ export function Composer({
             >
               <Image size={14} /> 自动配图
             </button>
+            {mode === 'study' && (
+              <label className="study-detail-control" title="调整讲解深度和大范围内容的拆分粒度">
+                <span>讲解</span>
+                <select
+                  value={studyDetail}
+                  onChange={(event) => onStudyDetailChange(event.target.value as StudyDetail)}
+                  disabled={loading}
+                  aria-label="讲解详细程度"
+                >
+                  <option value="detailed">详细</option>
+                  <option value="medium">中等</option>
+                  <option value="brief">粗略</option>
+                </select>
+              </label>
+            )}
           </div>
           <div className="composer-right">
             <span className="composer-hint">Enter 发送 · Shift+Enter 换行</span>

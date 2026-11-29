@@ -1,5 +1,6 @@
 export type Role = 'user' | 'assistant'
 export type ChatMode = 'chat' | 'study' | 'coach'
+export type StudyDetail = 'detailed' | 'medium' | 'brief'
 
 export interface Asset {
   id: string
@@ -93,6 +94,7 @@ export interface ChatPayload {
   conversation_id: string
   message: string
   mode: ChatMode
+  study_detail?: StudyDetail
   regenerate?: boolean
   images_enabled: boolean
   image_count: number

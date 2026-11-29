@@ -58,11 +58,11 @@ from .prompts import (
     PLANNER_PROMPT,
     QUIZ_EXPLAIN_PROMPT,
     QUIZ_PROMPT,
-    STUDY_MODE,
     SUMMARY_PROMPT,
     build_history,
     build_image_context,
     build_quiz_followup_context,
+    build_study_mode,
 )
 from .diagrams import render_diagram, render_function_svg
 from .safety import check_input
@@ -168,6 +168,7 @@ class ChatRequest(BaseModel):
     conversation_id: str
     message: str = Field(default="", max_length=20000)
     mode: Literal["chat", "study", "coach"] = "chat"
+    study_detail: Literal["detailed", "medium", "brief"] = "medium"
     regenerate: bool = False
     images_enabled: bool | None = None
     image_count: int | None = None
@@ -1989,7 +1990,7 @@ async def chat(payload: ChatRequest):
 
             system = BASE_SYSTEM
             if payload.mode == "study":
-                system += "\n" + STUDY_MODE
+                system += "\n" + build_study_mode(payload.study_detail)
             elif payload.mode == "coach":
                 if coach_session:
                     system += "\n" + build_coach_context(coach_session)
